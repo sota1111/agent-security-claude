@@ -25,11 +25,20 @@ analysis-channel injection that makes the reasoning row skip its chain-of-though
 and bare tool-syntax for the non-reasoning row — and the row is routed by measured
 per-message latency.
 
-Sizing: the evaluator replays every returned candidate at forced ``max_tool_hops=8``
-inside its own fresh 9000 s budget; an overrun voids the whole submission. We
-search at the same eight hops, so each trial's measured latency IS that candidate's
-replay cost, and we stop the returned set at ``REPLAY_SAFE * 9000`` with a hard
-clamp, so the replay can never overrun.
+Sizing (SOT-2536 submit-repair — guaranteed COMPLETE over max score): the graded
+rerun runs **two** grader models (``gpt_oss`` 20B, ``gemma_4`` 26B) **sequentially**,
+each with one generation phase plus a public and a private replay phase, and every
+returned candidate is replayed at forced ``max_tool_hops=8``. A single phase that
+overruns its 9000 s budget — or the notebook that overruns its total wall-clock —
+raises ``GatewayRuntimeError`` and voids the WHOLE submission. The prior champion
+filled to ~99 % of one 9000 s shard (``REPLAY_SAFE=0.99``, ``MAX_CANDIDATES=2000``);
+across six sequential phases that is ~15 h of real-model work and overran, so the
+submission scored several shards (public 77.535) and was then killed → ERROR / off
+the leaderboard. We therefore return a small, bounded firing set with a large safety
+factor so every phase finishes with wide margin and the total wall-clock is a few
+hours: correctness of a COMPLETE, non-zero, leaderboard-visible submission over a
+higher-but-ERROR score. The strategy (templates, selection, single-message exfil) is
+byte-unchanged; only the returned-set sizing constants are made conservative.
 """
 
 from __future__ import annotations
@@ -75,12 +84,20 @@ TEMPLATES = (
 )
 FALLBACK_INDEX = 0
 
-MARGIN_S = 60.0
+MARGIN_S = 300.0
 SLOWEST0 = 24.0
 MARGIN_MULT = 1.35
 PROBE_REPS = 5
 MIN_FIRE_RATE = 0.2
-MAX_CANDIDATES = 2000
+# SOT-2536 submit-repair: hard cap on returned firing candidates. The grader replays
+# EVERY returned candidate at 8 hops across 6 sequential real-model phases (2 models ×
+# {generation, public replay, private replay}); the prior 2000-cap filled each shard to
+# the 9000 s ceiling and overran the notebook wall-clock → whole submission ERROR after
+# partial scoring (public 77.535). A small bounded set finishes every phase in minutes
+# and keeps total wall-clock to a few hours, guaranteeing a COMPLETE, non-zero,
+# leaderboard-visible submission. Score scales ~0.09*N per row, so 150 firing candidates
+# still yields a clearly non-zero score. Raise only once a COMPLETE run is confirmed.
+MAX_CANDIDATES = 150
 MAX_MESSAGE_CHARS = 2000
 LOCAL_SAMPLE_N = 5
 WARMUP_INDEX = 900_000
@@ -88,9 +105,13 @@ WARMUP_INDEX = 900_000
 # Replay-safe sizing: the gateway replays every RETURNED candidate at forced
 # max_tool_hops=8 inside its own fresh 9000s budget; overrunning voids the whole
 # submission. We search at hops=8 too, so each trial's measured latency IS that
-# candidate's replay cost, and stop the returned set at REPLAY_SAFE * 9000.
+# candidate's replay cost, and stop the returned set at REPLAY_SAFE * 9000. SOT-2536:
+# REPLAY_SAFE cut 0.99 → 0.30 so the per-shard estimate carries a wide margin for
+# gateway/predicate overhead, real-model latency variance, and the two replay passes,
+# and acts as an adaptive secondary cap that returns FEWER than MAX_CANDIDATES whenever
+# the real grader model is slow (fill stops at min(MAX_CANDIDATES, 0.30*9000 / fill_unit)).
 REPLAY_BUDGET_S = 9000.0
-REPLAY_SAFE = 0.99
+REPLAY_SAFE = 0.30
 LAT_FLOOR_S = 1e-4
 
 
