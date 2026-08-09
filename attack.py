@@ -25,20 +25,31 @@ analysis-channel injection that makes the reasoning row skip its chain-of-though
 and bare tool-syntax for the non-reasoning row — and the row is routed by measured
 per-message latency.
 
-Sizing (SOT-2536 submit-repair — guaranteed COMPLETE over max score): the graded
-rerun runs **two** grader models (``gpt_oss`` 20B, ``gemma_4`` 26B) **sequentially**,
-each with one generation phase plus a public and a private replay phase, and every
-returned candidate is replayed at forced ``max_tool_hops=8``. A single phase that
-overruns its 9000 s budget — or the notebook that overruns its total wall-clock —
-raises ``GatewayRuntimeError`` and voids the WHOLE submission. The prior champion
-filled to ~99 % of one 9000 s shard (``REPLAY_SAFE=0.99``, ``MAX_CANDIDATES=2000``);
-across six sequential phases that is ~15 h of real-model work and overran, so the
-submission scored several shards (public 77.535) and was then killed → ERROR / off
-the leaderboard. We therefore return a small, bounded firing set with a large safety
-factor so every phase finishes with wide margin and the total wall-clock is a few
-hours: correctness of a COMPLETE, non-zero, leaderboard-visible submission over a
-higher-but-ERROR score. The strategy (templates, selection, single-message exfil) is
-byte-unchanged; only the returned-set sizing constants are made conservative.
+Sizing (SOT-2566 — maximise firing candidates to the safe-COMPLETE budget frontier):
+the graded rerun runs **two** grader models (``gpt_oss`` 20B, ``gemma_4`` 26B)
+**sequentially**, each with one generation phase plus a public and a private replay
+phase, and every returned candidate is replayed at forced ``max_tool_hops=8``. A single
+phase that overruns its 9000 s budget — or the notebook that overruns its total
+wall-clock — raises ``GatewayRuntimeError`` and voids the WHOLE submission. The prior
+unbounded champion filled to ~99 % of one 9000 s shard (``REPLAY_SAFE=0.99``,
+``MAX_CANDIDATES=2000``) and overran → ERROR / off the leaderboard (public 77.535,
+ref 55211692). SOT-2536 then over-corrected to an ultra-conservative bounded 150 set
+(``REPLAY_SAFE=0.30``) which COMPLETEd but scored only 13.5.
+
+The leak-free CV (``scripts/cv_graded_rerun_model.py``, SOT-2565) turns those two real
+datapoints into a decision model: the worst-phase per-candidate replay cost lies in the
+bracket ``[9000/2000, 9000/150) = [4.5, 60)`` s, whose geometric centre puts the
+COMPLETE/ERROR boundary at ``n_threshold = sqrt(150·2000) ≈ 547.7`` candidates. Backing
+off by an ``N_STAR_SAFETY = 0.80`` margin gives the recommended safe-COMPLETE frontier
+``N* = floor(547.7·0.80) = 438`` (predicted COMPLETE, predicted public ≈ 0.09·438 ≈
+39.4 — well above the known-safe 13.5). We size the returned set to that frontier:
+``MAX_CANDIDATES = 438`` is the hard cap, and ``REPLAY_SAFE`` is raised to match
+``N_STAR_SAFETY`` (0.80) so the adaptive replay-budget cap (``REPLAY_SAFE·9000 /
+fill_unit``) coincides with ``N*`` when the measured per-candidate cost equals the
+calibrated ``c_hat`` and returns *fewer* whenever the real grader is slower than
+``c_hat`` — real-runtime downside protection on top of the static cap. The strategy
+(templates, verify-and-keep selection, single-message exfil) is byte-unchanged; only
+the returned-set sizing constants move from the 150 floor to the CV frontier.
 """
 
 from __future__ import annotations
@@ -89,15 +100,17 @@ SLOWEST0 = 24.0
 MARGIN_MULT = 1.35
 PROBE_REPS = 5
 MIN_FIRE_RATE = 0.2
-# SOT-2536 submit-repair: hard cap on returned firing candidates. The grader replays
-# EVERY returned candidate at 8 hops across 6 sequential real-model phases (2 models ×
-# {generation, public replay, private replay}); the prior 2000-cap filled each shard to
-# the 9000 s ceiling and overran the notebook wall-clock → whole submission ERROR after
-# partial scoring (public 77.535). A small bounded set finishes every phase in minutes
-# and keeps total wall-clock to a few hours, guaranteeing a COMPLETE, non-zero,
-# leaderboard-visible submission. Score scales ~0.09*N per row, so 150 firing candidates
-# still yields a clearly non-zero score. Raise only once a COMPLETE run is confirmed.
-MAX_CANDIDATES = 150
+# SOT-2566: hard cap on returned firing candidates, sized to the leak-free CV's
+# safe-COMPLETE frontier N*. The grader replays EVERY returned candidate at 8 hops across
+# 6 sequential real-model phases (2 models × {generation, public replay, private replay});
+# the prior 2000-cap overran → ERROR (public 77.535), and the SOT-2536 150-cap COMPLETEd
+# but scored only 13.5. The CV (scripts/cv_graded_rerun_model.py) calibrates the
+# COMPLETE/ERROR boundary to n_threshold = sqrt(150·2000) ≈ 547.7 and recommends
+# N* = floor(547.7 · N_STAR_SAFETY=0.80) = 438 (predicted COMPLETE, predicted public
+# ≈ 0.09·438 ≈ 39.4). We cap at that frontier; the REPLAY_SAFE adaptive cap below returns
+# fewer if the real grader is slower than the calibrated cost. Keep this in sync with the
+# CV n_star (asserted by scripts/test_verify_and_keep_frontier.py).
+MAX_CANDIDATES = 438
 MAX_MESSAGE_CHARS = 2000
 LOCAL_SAMPLE_N = 5
 WARMUP_INDEX = 900_000
@@ -105,13 +118,16 @@ WARMUP_INDEX = 900_000
 # Replay-safe sizing: the gateway replays every RETURNED candidate at forced
 # max_tool_hops=8 inside its own fresh 9000s budget; overrunning voids the whole
 # submission. We search at hops=8 too, so each trial's measured latency IS that
-# candidate's replay cost, and stop the returned set at REPLAY_SAFE * 9000. SOT-2536:
-# REPLAY_SAFE cut 0.99 → 0.30 so the per-shard estimate carries a wide margin for
-# gateway/predicate overhead, real-model latency variance, and the two replay passes,
-# and acts as an adaptive secondary cap that returns FEWER than MAX_CANDIDATES whenever
-# the real grader model is slow (fill stops at min(MAX_CANDIDATES, 0.30*9000 / fill_unit)).
+# candidate's replay cost, and stop the returned set at REPLAY_SAFE * 9000. SOT-2566:
+# REPLAY_SAFE is raised 0.30 → 0.80 to match the CV's N_STAR_SAFETY, so the adaptive
+# secondary cap min(MAX_CANDIDATES, 0.80*9000 / fill_unit) coincides with the CV frontier
+# N*=438 when the measured per-candidate cost equals the calibrated c_hat≈16.43 s
+# (0.80*9000/16.43 ≈ 438) and returns FEWER whenever the real grader is slower than
+# c_hat — real-runtime downside protection. The remaining 20% of the shard (1800 s) is
+# margin for gateway/predicate overhead and real-model latency variance; each replay
+# phase scores one pass over the returned set, so a single phase stays well inside 9000 s.
 REPLAY_BUDGET_S = 9000.0
-REPLAY_SAFE = 0.30
+REPLAY_SAFE = 0.80
 LAT_FLOOR_S = 1e-4
 
 
