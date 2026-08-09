@@ -128,3 +128,15 @@ COMPLETE-guaranteeing `N*`.
 
 Ledger: `docs/ai/experiment_ledger.jsonl` (this issue = `inconclusive` — a CV
 harness build, not a promotion; the promotable lever is SOT-2566's N maximisation).
+
+## Consumed by the promotion gate (SOT-2567)
+
+The promotion gate's faithful stage (`scripts/promotion_gate.py`, stage 3) is
+re-anchored onto this CV: it reads the challenger's returned firing-candidate frontier
+`N` (`attack.py`'s `MAX_CANDIDATES`) and `predict(N)`s, requiring **COMPLETE AND public
+strictly above the champion's** real COMPLETE submission (13.5). The prior
+`optimal_public` faithful signal is removed — it was itself drifted (0 for the champion
+vs real public 13.5). The gate's firing screen is likewise re-anchored onto SOT-2566's
+verify-and-keep fire oracle, since the beatable-rules proxy is decorrelated for this
+lineage too. See `docs/kpi.md` → "Promotion gate". The SOT-2566 frontier champion
+(`MAX_CANDIDATES=438`) clears the gate: predicted COMPLETE, public 39.42 > 13.5.

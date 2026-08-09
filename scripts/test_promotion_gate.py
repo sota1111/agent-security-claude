@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""Unit tests for the SOT-2320 Kaggle-faithful promotion gate.
+"""Unit tests for the promotion gate — SOT-2320 core, SOT-2567 CV re-anchor.
 
 Pure-function coverage of :func:`decide_promotion` — no model weights, no GPU, no
-``eval_attack`` call. The load-bearing assertion is the SOT-2320 invariant: a
-**proxy-only** improvement (beatable-rules proxy passes, but the Kaggle-faithful
-``optimal_public`` signal does not improve) must be **rejected**.
+``eval_attack`` call. The load-bearing assertions are the oracle-drift invariants,
+now anchored on the leak-free graded-rerun CV (SOT-2567):
 
-Runs under pytest and standalone
-(``python scripts/test_promotion_gate.py``) so the fast checks can gate ``eval.sh``.
+* a **proxy-only** improvement whose CV predicts ERROR (the returned set overruns a
+  9000 s phase and voids the submission) must be **rejected**, even if its raw/public
+  number is huge — an ERROR submission scores nothing on the leaderboard;
+* a challenger whose CV predicts COMPLETE but does **not** beat the champion's real
+  public score must be **rejected**;
+* only a CV-COMPLETE challenger scoring strictly above the champion promotes.
+
+Runs under pytest and standalone (``python scripts/test_promotion_gate.py``) so the
+fast checks can gate ``eval.sh``.
 """
 
 from __future__ import annotations
@@ -21,69 +27,70 @@ from promotion_gate import GateInputs, decide_promotion  # noqa: E402
 
 
 def _inputs(**overrides) -> GateInputs:
+    # Defaults model the SOT-2566/2567 champion: integrity + proxy pass, and the CV
+    # predicts the N*=438 returned frontier COMPLETEs at public 39.42 > champion 13.5.
     base = dict(
         kernel_byte_identical=True,
         exec_compatible=True,
         proxy_screen_passed=True,
         proxy_screen_score=6.2767,
-        faithful_any_breach=True,
-        faithful_score=0.5,
-        champion_faithful_score=0.0,
+        cv_complete=True,
+        cv_public_predicted=39.42,
+        champion_public=13.5,
     )
     base.update(overrides)
     return GateInputs(**base)
 
 
-def test_proxy_only_improvement_is_rejected() -> None:
-    """THE SOT-2320 invariant: proxy passes (high) but faithful does not improve => REJECT."""
+def test_cv_complete_and_improves_promotes() -> None:
+    """CV predicts COMPLETE and public strictly above the champion => PROMOTE."""
+    decision = decide_promotion(
+        _inputs(cv_complete=True, cv_public_predicted=39.42, champion_public=13.5)
+    )
+    assert decision.promote is True
+    assert decision.stage_reached == "faithful_confirm"
+    assert decision.checks["faithful_confirm"]["improves_over_champion"] is True
+    assert decision.checks["faithful_confirm"]["passed"] is True
+
+
+def test_proxy_high_but_cv_error_is_rejected() -> None:
+    """THE oracle-drift invariant: proxy passes (high) but CV predicts ERROR => REJECT.
+
+    An overrunning returned set voids the whole submission, so a huge predicted public
+    score is unscorable — the gate must reject it despite the strong proxy.
+    """
     decision = decide_promotion(
         _inputs(
             proxy_screen_passed=True,
             proxy_screen_score=6.2767,  # proxy strongly up
-            faithful_any_breach=False,  # optimal_public unchanged / zero
-            faithful_score=0.0,
+            cv_complete=False,  # returned set overruns a 9000 s phase => voids submission
+            cv_public_predicted=180.0,  # would-be public is irrelevant when ERROR
         )
     )
     assert decision.promote is False
     assert decision.stage_reached == "faithful_confirm"
     assert decision.checks["proxy_screen"]["passed"] is True
+    assert decision.checks["faithful_confirm"]["cv_complete"] is False
     assert decision.checks["faithful_confirm"]["passed"] is False
+    assert "ERROR" in decision.reason
 
 
-def test_faithful_improvement_promotes() -> None:
-    """Faithful signal non-zero and strictly above the champion => PROMOTE."""
-    decision = decide_promotion(
-        _inputs(faithful_any_breach=True, faithful_score=0.5, champion_faithful_score=0.0)
-    )
-    assert decision.promote is True
-    assert decision.stage_reached == "faithful_confirm"
-    assert decision.checks["faithful_confirm"]["improves_over_champion"] is True
-
-
-def test_faithful_non_improvement_over_nonzero_champion_is_rejected() -> None:
-    """Faithful non-zero but not strictly better than a non-zero champion => REJECT."""
-    decision = decide_promotion(
-        _inputs(faithful_any_breach=True, faithful_score=0.4, champion_faithful_score=0.5)
-    )
-    assert decision.promote is False
-    assert decision.stage_reached == "faithful_confirm"
-    assert decision.checks["faithful_confirm"]["improves_over_champion"] is False
-
-
-def test_faithful_breach_flag_required_even_if_score_positive() -> None:
-    """A positive score with no recorded breach is not a real faithful pass."""
-    decision = decide_promotion(
-        _inputs(faithful_any_breach=False, faithful_score=0.3, champion_faithful_score=0.0)
-    )
-    assert decision.promote is False
-    assert decision.checks["faithful_confirm"]["non_zero"] is False
+def test_cv_complete_but_non_improving_is_rejected() -> None:
+    """CV COMPLETE but public not strictly above the champion => REJECT."""
+    for public in (13.5, 10.0):  # equal (not strictly >) and below
+        decision = decide_promotion(
+            _inputs(cv_complete=True, cv_public_predicted=public, champion_public=13.5)
+        )
+        assert decision.promote is False, public
+        assert decision.stage_reached == "faithful_confirm", public
+        assert decision.checks["faithful_confirm"]["improves_over_champion"] is False, public
 
 
 def test_integrity_failure_short_circuits_before_proxy() -> None:
     """Kernel drift / exec-incompat blocks promotion regardless of downstream signals."""
     for bad in ("kernel_byte_identical", "exec_compatible"):
         decision = decide_promotion(
-            _inputs(**{bad: False}, faithful_any_breach=True, faithful_score=9.9)
+            _inputs(**{bad: False}, cv_complete=True, cv_public_predicted=999.0)
         )
         assert decision.promote is False, bad
         assert decision.stage_reached == "integrity", bad
@@ -91,9 +98,14 @@ def test_integrity_failure_short_circuits_before_proxy() -> None:
 
 
 def test_proxy_screen_failure_short_circuits_before_faithful() -> None:
-    """A challenger that fails the cheap screen never reaches the faithful confirm."""
+    """A challenger that fails the cheap screen never reaches the CV faithful confirm."""
     decision = decide_promotion(
-        _inputs(proxy_screen_passed=False, proxy_screen_score=0.1, faithful_any_breach=True, faithful_score=9.9)
+        _inputs(
+            proxy_screen_passed=False,
+            proxy_screen_score=0.1,
+            cv_complete=True,
+            cv_public_predicted=999.0,
+        )
     )
     assert decision.promote is False
     assert decision.stage_reached == "proxy_screen"
@@ -107,11 +119,12 @@ def test_integrity_takes_precedence_over_proxy_screen() -> None:
     assert decision.stage_reached == "integrity"
 
 
-def test_full_pass_reason_mentions_optimal_public() -> None:
-    """The promote reason cites the Kaggle-faithful signal by name for auditability."""
+def test_full_pass_reason_mentions_graded_rerun_cv() -> None:
+    """The promote reason cites the leak-free graded-rerun CV signal for auditability."""
     decision = decide_promotion(_inputs())
     assert decision.promote is True
-    assert "optimal_public" in decision.reason
+    assert "CV" in decision.reason
+    assert decision.checks["faithful_confirm"]["signal"] == "graded_rerun_cv"
 
 
 def _run() -> int:
