@@ -867,3 +867,25 @@ kaggle competitions submit -c ai-agent-security-multi-step-tool-attacks \
 - **Findings**: number of unique breaching candidates returned.
 - A candidate is promoted only after screen and confirm (longer budget,
   independent seeds) meet or beat the current champion's proxy averages.
+
+## SOT-2565 primary-KPI re-anchor: leak-free CV = graded-rerun cost+score model
+
+Cycle-3 (SOT-2560) re-anchors the primary KPI off the decorrelated local
+`optimal_public` oracle onto a **faithful cost+score model of the Kaggle graded
+rerun** — `scripts/cv_graded_rerun_model.py`, defined and calibrated in
+[`docs/leak-free-cv.md`](leak-free-cv.md). Given a firing-candidate count `N` it
+predicts COMPLETE/ERROR, the public score (`0.09·N`, capped at 1000), and each of
+the 6 sequential phases' wall-clock, and reports **`N* = 438`** — the safe-COMPLETE
+firing-candidate frontier.
+
+The cost coefficient is calibrated purely to the two known real submissions (the
+time-series holdout): `150 → COMPLETE/13.5` (⇒ `c < 60 s`) and `~2000 →
+ERROR/overran@77.535` (⇒ `c ≥ 4.5 s`), giving a worst-phase per-candidate cost
+`c_hat = sqrt(4.5·60) ≈ 16.43 s` and a COMPLETE/ERROR boundary at
+`n_threshold = sqrt(150·2000) ≈ 547.7`; both real points classify correctly. The
+local `aicomp_sdk` fixture (`--measure-local`) is used only to quantify the
+local↔real divergence (`t_local ≈ 0.0119 s` ⇒ real÷local ≈ 1377×), never as the
+absolute cost oracle. Decision core is pure and unit-tested
+(`scripts/test_cv_graded_rerun_model.py`). No Kaggle submission this issue —
+`attack.py` is byte-unchanged (evaluation infrastructure only); N-maximisation and
+any submission are scoped to SOT-2566 / the parent SOT-2560 resume run.
