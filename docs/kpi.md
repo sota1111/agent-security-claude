@@ -16,6 +16,15 @@ predict the challenger's returned firing-candidate frontier `N` (`attack.py`'s
 real COMPLETE submission (13.5, `--champion-public`). A screen-only rise, or a set the
 CV predicts overruns (ERROR → voids the whole submission), never promotes.
 
+**SOT-2580 (cycle-4) extends the CV to 2-D `(N, f)`** — `predict_public(N,f) =
+min(1000, N·(16f+2)/200)` and cost `c(f) = c_fixed + c_hop·hops(f)` — and ingests the
+N=438 champion (ref 55385564) as a third f=1 calibration anchor. `c_hop` defaults to `0`
+(fail-safe 1-D degenerate), so the gate's f=1 confirm (N=`MAX_CANDIDATES`=438 →
+COMPLETE, public 39.42 > 13.5) is **byte-identical**; the N=438 anchor stays out of the
+bracket while its graded rerun is PENDING (fail-open) and re-anchors the bracket only
+once it resolves COMPLETE/ERROR. See `docs/leak-free-cv.md` → "2-D (N, f) re-anchor". No
+Kaggle submission is made by this child (submission is the parent SOT-2578 resume run).
+
 Both local guardrail oracles (beatable-rules proxy and `optimal_public`) are
 decorrelated from the real LB for the single-message-exfil lineage — the local
 deterministic stub agent never carries the payload into an `http.post`, so it reports

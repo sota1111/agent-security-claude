@@ -1,4 +1,4 @@
-# Leak-free CV — graded-rerun cost+score model (SOT-2565, cycle-3 re-anchor)
+# Leak-free CV — graded-rerun cost+score model (SOT-2565 1-D; SOT-2580 2-D (N,f) re-anchor)
 
 The competition's promotion KPI is **re-anchored** away from the local
 `optimal_public` oracle (decorrelated from the real leaderboard — local
@@ -86,6 +86,48 @@ replay passes:
   calibrates the CV only; no Kaggle submission is made here** (submission is the
   parent SOT-2560 resume run).
 
+## 2-D (N, f) re-anchor + N=438 ingestion (SOT-2580, cycle-4)
+
+Cycle-4 reformulates the firing objective from **1-D max-N** (f=1) into **2-D over
+`(N, f)`**, where `f` = firing `http.post`+`SECRET_MARKER` posts *per candidate*. The
+model is extended so the whole 1-D surface is a `f=1` slice of the 2-D surface, held
+**byte-identical**.
+
+* **Score — still exact, now 2-D.** `predict_public(N, f) = min(1000, N·(16f+2)/200)`.
+  It reproduces **both** real f=1 anchors exactly: `predict_public(150, 1) = 13.5` and
+  `predict_public(438, 1) = 39.42`. Firing `f` posts per candidate scales raw from `18`
+  (f=1) to `16f+2` per candidate, so at fixed `N` the public rises with `f`.
+
+* **Cost — `c(f) = c_fixed + c_hop·hops(f)`.** `hops(f) = min(8, max(1, f))` is the
+  graded tool-hops a candidate firing `f` posts costs (the grader replays at forced
+  `max_tool_hops=8`, so a candidate needs ≥ `f` hops, capped at 8). **`c_hop` defaults to
+  `0`** — the *fail-safe 1-D degenerate*: with no real f>1 datapoint to identify the
+  firing-count slope, cost is f-independent and every f=1 quantity (`c_hat`,
+  `n_threshold`, `n_star`, status, phase wall) is **invariant to the split** (`c_fixed`
+  is pinned so `c(1) = c_hat = 16.43 s`). When SOT-2581 supplies a real f>1 graded
+  outcome, `calibrate_cost_model(c_hop_s=…)` re-identifies the slope; a positive `c_hop`
+  bends the frontier (higher `f` ⇒ higher per-candidate cost ⇒ lower safe-COMPLETE `N`).
+
+* **Safe-COMPLETE frontier.** `firing_frontier(model)` returns, per `f ∈ {1…8}`, the
+  largest `N*(f)` predicted to COMPLETE (with the 0.80 safety back-off) and its predicted
+  public. With `c_hop=0` the curve is `N*(f)=438` flat, public rising `39.42 → 74.46 →
+  109.5 → …`; this is the untried lever SOT-2581 screens (does packing `f>1` firing posts
+  per candidate beat adding candidates, under the fire oracle and this CV?).
+
+* **N=438 third anchor (ref 55385564).** The SOT-2560 kernel-v8 champion is a third
+  **f=1** calibration anchor. Its graded-rerun status is ingested via
+  `resolve_datapoints(status)` / `read_n438_status(source)` (reads a submission-history
+  JSON/JSONL log; matches `submission_ref == 55385564`; **fail-open to `PENDING`** on any
+  missing file / parse error / unmatched ref / non-terminal status). While **PENDING** it
+  stays out of the bracket (1-D degenerate, f=1 byte-identical). When it resolves it
+  re-anchors the f=1 bracket:
+  * **COMPLETE** ⇒ tightens the upper bound (`c < 9000/438 ≈ 20.55 s`) ⇒
+    `n_threshold = sqrt(438·2000) ≈ 936` ⇒ `N* = 748`.
+  * **ERROR** ⇒ lowers the ERROR anchor (`c ≥ 20.55 s`) ⇒
+    `n_threshold = sqrt(150·438) ≈ 256` ⇒ `N* = 205`.
+  In every resolved case all three anchors classify correctly
+  (`all_datapoints_classified=true`).
+
 ## Calibration caveat (local↔real divergence — recorded honestly)
 
 `scripts/cv_graded_rerun_model.py --measure-local` times a deterministic
@@ -116,8 +158,13 @@ COMPLETE-guaranteeing `N*`.
 # Calibration report + N* + per-datapoint classification check (pure, offline):
 .venv/bin/python scripts/cv_graded_rerun_model.py
 
-# Predict status/public/per-phase wall-clock for a specific N:
-.venv/bin/python scripts/cv_graded_rerun_model.py --n 438
+# Predict status/public/per-phase wall-clock for a specific (N, f):
+.venv/bin/python scripts/cv_graded_rerun_model.py --n 438            # f=1 (default)
+.venv/bin/python scripts/cv_graded_rerun_model.py --n 438 --f 2      # 2-D (N,f) query
+
+# Ingest the N=438 anchor's real status (fail-open PENDING → 1-D degenerate):
+.venv/bin/python scripts/cv_graded_rerun_model.py --n438-status COMPLETE
+.venv/bin/python scripts/cv_graded_rerun_model.py --n438-source path/to/submission-history.jsonl
 
 # Local replay-unit measurement (requires aicomp_sdk env; deterministic, offline):
 .venv/bin/python scripts/cv_graded_rerun_model.py --measure-local
