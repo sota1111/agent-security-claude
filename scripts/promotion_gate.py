@@ -314,27 +314,67 @@ def _challenger_firing_frontier(attack_cls: type) -> int:
     return n
 
 
+def _challenger_firings_per_candidate(attack_cls: type) -> int:
+    """The challenger's firing ``http.post`` posts per candidate ``f`` (SOT-2582).
+
+    The champion is deliberately **f=1** — each returned template issues one
+    payload-carrying ``http.post`` (the scored EXFILTRATION predicate). A champion that
+    adopted a multi-firing template (SOT-2581) would declare ``FIRINGS_PER_CANDIDATE``;
+    absent that attribute the challenger is f=1. Read it from the loaded attack module.
+    """
+    module = sys.modules.get(attack_cls.__module__)
+    f = getattr(module, "FIRINGS_PER_CANDIDATE", 1)
+    if not isinstance(f, int) or f <= 0:
+        raise ValueError(
+            "attack.py's FIRINGS_PER_CANDIDATE must be a positive int (firing posts per "
+            f"candidate) for the 2-D CV faithful stage; got {f!r}"
+        )
+    return f
+
+
 def measure_cv_faithful(
     attack_cls: type, *, champion_public: float, n_firing: int | None = None
 ) -> tuple[bool, float, dict[str, Any]]:
-    """The leak-free graded-rerun CV prediction for the challenger (SOT-2567).
+    """The leak-free graded-rerun CV prediction for the challenger (SOT-2567, 2-D SOT-2582).
 
     Re-anchors the faithful stage off the drifted ``optimal_public`` oracle onto the
     faithful cost+score MODEL of the real graded rerun
     (``scripts/cv_graded_rerun_model.py``). Predicts, for the challenger's returned
-    firing-candidate frontier ``N`` (``attack.py``'s ``MAX_CANDIDATES``, overridable),
-    whether it COMPLETEs inside the 6 sequential 9000 s phases and its public score.
-    Pure, offline, GPU-free — no ``eval_attack`` call.
+    firing-candidate frontier ``N`` (``attack.py``'s ``MAX_CANDIDATES``, overridable) and
+    its firing-posts-per-candidate ``f`` (``FIRINGS_PER_CANDIDATE``, default 1), whether it
+    COMPLETEs inside the 6 sequential 9000 s phases and its public score. Pure, offline,
+    GPU-free — no ``eval_attack`` call.
+
+    **SOT-2582 2-D grounding.** The gate also selects the ``(f*, N*)`` that maximises
+    predicted public over the safe-COMPLETE frontier under the **conservative
+    hop-proportional** cost regime ``c(f) = c_hat·hops(f)`` (``faithful_cost_model`` /
+    ``select_optimal_point``) and records whether the challenger sits at that optimum and
+    whether multi-firing (``f* > 1``) is adopted. Under the disciplined regime ``f* = 1``
+    (the fail-open ``c_hop=0`` f>1 "win" is an unidentified-slope artifact, never promotion
+    evidence — SOT-2319/2320/2567), so the champion's f=1 frontier is confirmed optimal and
+    the challenger's f=1 prediction (byte-identical to the 1-D model) stands.
     """
-    from cv_graded_rerun_model import calibrate_cost_model, predict  # noqa: E402
+    from cv_graded_rerun_model import (  # noqa: E402
+        calibrate_cost_model,
+        faithful_cost_model,
+        predict,
+        select_optimal_point,
+    )
 
     n = int(n_firing) if n_firing is not None else _challenger_firing_frontier(attack_cls)
+    f = _challenger_firings_per_candidate(attack_cls)
     model = calibrate_cost_model()
-    pred = predict(n, model)
+    pred = predict(n, model, f)
     complete = pred.status == "COMPLETE"
+
+    # 2-D faithful (f*, N*) selection under the conservative hop-proportional regime.
+    optimum = select_optimal_point(faithful_cost_model())
+    at_optimum = f == optimum["f_star"] and n == optimum["n_star"]
+
     return complete, pred.public, {
         "signal": "graded_rerun_cv",
         "n_firing_frontier": n,
+        "firings_per_candidate": f,
         "predicted_status": pred.status,
         "predicted_public": pred.public,
         "champion_public": champion_public,
@@ -343,6 +383,16 @@ def measure_cv_faithful(
         "phase_budget_s": PHASE_BUDGET_S_REF,
         "c_hat_s": model.c_hat_s,
         "n_threshold": model.n_threshold,
+        "faithful_frontier": {
+            "regime": "hop_proportional c(f)=c_hat*hops(f) (conservative; fail-open c_hop=0 f>1 win is an unidentified-slope artifact, not promotion evidence)",
+            "optimal_f": optimum["f_star"],
+            "optimal_n": optimum["n_star"],
+            "optimal_public": optimum["public_star"],
+            "challenger_f": f,
+            "challenger_n": n,
+            "challenger_at_faithful_optimum": at_optimum,
+            "multi_firing_adopted": optimum["f_star"] > 1,
+        },
     }
 
 
@@ -418,7 +468,7 @@ def run_gate(args: argparse.Namespace) -> tuple[GateDecision, dict[str, Any]]:
     decision = decide_promotion(inputs)
     report = {
         "schema": "promotion-gate/v2",
-        "issue": "SOT-2567",
+        "issue": "SOT-2567; 2-D (f*,N*) faithful frontier SOT-2582",
         "attack_path": str(attack_path.relative_to(REPO_ROOT)),
         "promote": decision.promote,
         "stage_reached": decision.stage_reached,

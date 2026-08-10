@@ -489,6 +489,52 @@ def firing_frontier(
     return curve
 
 
+def faithful_cost_model(
+    datapoints: tuple[RealSubmission, ...] = KNOWN_DATAPOINTS,
+    phase_budget_s: float = PHASE_BUDGET_S,
+) -> CostModel:
+    """The conservative **hop-proportional** cost model ``c(f) = c_hat·hops(f)`` (SOT-2582).
+
+    Calibrates the f=1 cost ``c_hat`` from the real bracket, then sets ``c_hop = c_hat``
+    (so ``c_fixed = c_hat − c_hat·hops(1) = 0``): every replay hop costs a full ``c_hat``.
+    This is the pessimistic end of the (unidentified) firing-count slope — the regime
+    SOT-2581 adopts for a promotion decision. Under it raw-per-budget at the frontier
+    ``(16f+2)/(c_hat·f) = (16 + 2/f)/c_hat`` strictly falls in ``f``, so ``f = 1`` is
+    optimal absent a real f>1 graded-rerun datapoint. Every f=1 quantity is identical to
+    the fail-open (``c_hop=0``) model (``c(1) = c_hat`` either way), so choosing this
+    regime never perturbs the f=1 champion — it only refuses to reward the fail-open f>1
+    "win", which is an artifact of the missing slope datapoint.
+    """
+    base = calibrate_cost_model(datapoints, phase_budget_s)
+    return calibrate_cost_model(datapoints, phase_budget_s, c_hop_s=base.c_hat_s)
+
+
+def select_optimal_point(
+    model: CostModel,
+    f_values: tuple[int, ...] = FRONTIER_F_VALUES,
+    safety: float = N_STAR_SAFETY,
+) -> dict:
+    """Pick the frontier point ``(f*, N*)`` that maximises predicted public (SOT-2582).
+
+    Over the safe-COMPLETE frontier (per ``f``, the largest ``N`` predicted to COMPLETE
+    with the ``safety`` back-off), return the ``(f, N*(f))`` with the highest predicted
+    public, tie-broken toward the **smaller** ``f`` (fewer hops = more replay margin).
+    Under :func:`faithful_cost_model` the maximiser is ``f*=1`` (public falls as ``f``
+    rises because ``N*`` shrinks faster than raw/candidate grows); under the fail-open
+    ``c_hop=0`` model ``N*`` is flat so public rises with ``f`` — the unidentified-slope
+    artifact — so a promotion decision selects under the faithful model.
+    """
+    frontier = firing_frontier(model, f_values, safety)
+    best = max(frontier, key=lambda r: (r["predicted_public_at_n_star"], -r["f"]))
+    return {
+        "f_star": best["f"],
+        "n_star": best["n_star"],
+        "public_star": best["predicted_public_at_n_star"],
+        "status_at_optimum": best["predicted_status_at_n_star"],
+        "frontier": frontier,
+    }
+
+
 def calibration_report(
     model: CostModel,
     datapoints: tuple[RealSubmission, ...] = KNOWN_DATAPOINTS,
