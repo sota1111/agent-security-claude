@@ -127,6 +127,32 @@ def test_full_pass_reason_mentions_graded_rerun_cv() -> None:
     assert decision.checks["faithful_confirm"]["signal"] == "graded_rerun_cv"
 
 
+def test_measure_cv_faithful_grounds_on_2d_frontier_optimum() -> None:
+    """SOT-2582: the CV faithful stage selects (f*,N*) and confirms the f=1 champion.
+
+    Loads the real ``attack.py`` and asserts the 2-D grounding: under the conservative
+    hop-proportional regime the frontier optimum is f*=1 / N*=438, the champion sits at
+    that optimum, and multi-firing is NOT adopted (f=1 stays byte-identical). Offline/pure
+    (no eval_attack / GPU).
+    """
+    from promotion_gate import measure_cv_faithful
+    from score_proxy import load_attack
+
+    attack_cls = load_attack(Path(__file__).resolve().parent.parent / "attack.py")
+    complete, public, detail = measure_cv_faithful(attack_cls, champion_public=13.5)
+
+    assert complete is True
+    assert abs(public - 39.42) < 1e-6
+    assert detail["firings_per_candidate"] == 1
+    ff = detail["faithful_frontier"]
+    assert ff["optimal_f"] == 1
+    assert ff["optimal_n"] == 438
+    assert abs(ff["optimal_public"] - 39.42) < 1e-6
+    assert ff["challenger_f"] == 1 and ff["challenger_n"] == 438
+    assert ff["challenger_at_faithful_optimum"] is True
+    assert ff["multi_firing_adopted"] is False
+
+
 def _run() -> int:
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in fns:

@@ -281,6 +281,62 @@ class FiringFrontierTest(unittest.TestCase):
         self.assertAlmostEqual(f1["predicted_public_at_n_star"], 39.42, places=6)
 
 
+class FaithfulOptimalSelectionTest(unittest.TestCase):
+    """SOT-2582: (f*, N*) selection under the conservative hop-proportional regime."""
+
+    def setUp(self) -> None:
+        self.m = _load_model()
+        self.faithful = self.m.faithful_cost_model()
+
+    def test_faithful_regime_is_hop_proportional_c_fixed_zero(self) -> None:
+        base = self.m.calibrate_cost_model()
+        self.assertAlmostEqual(self.faithful.c_hop_s, base.c_hat_s, places=9)
+        self.assertAlmostEqual(self.faithful.c_fixed_s, 0.0, places=9)
+        # Every hop costs a full c_hat: c(f) = c_hat * hops(f).
+        for f in (1, 2, 3, 8):
+            self.assertAlmostEqual(
+                self.faithful.per_candidate_cost_s(f),
+                base.c_hat_s * self.m.hops_per_candidate(f),
+                places=9,
+            )
+
+    def test_faithful_regime_preserves_f1_champion(self) -> None:
+        # f=1 quantities are identical to the fail-open model — the faithful regime never
+        # perturbs the f=1 champion, it only refuses to reward the fail-open f>1 artifact.
+        base = self.m.calibrate_cost_model()
+        self.assertAlmostEqual(self.faithful.per_candidate_cost_s(1), base.c_hat_s, places=9)
+        self.assertEqual(self.faithful.n_star(firings_per_candidate=1), 438)
+        self.assertEqual(self.faithful.predict_status(438, 1), "COMPLETE")
+
+    def test_optimum_is_f1_n438(self) -> None:
+        opt = self.m.select_optimal_point(self.faithful)
+        self.assertEqual(opt["f_star"], 1)
+        self.assertEqual(opt["n_star"], 438)
+        self.assertAlmostEqual(opt["public_star"], 39.42, places=6)
+        self.assertEqual(opt["status_at_optimum"], "COMPLETE")
+
+    def test_f1_is_unique_public_maximiser_under_faithful(self) -> None:
+        # (16f+2)/(c_hat*f) = (16 + 2/f)/c_hat strictly decreases in f, and N* shrinks
+        # faster than raw/candidate grows, so f=1 has the strictly highest predicted public
+        # at N*(f). (Small non-monotonicities among f>1 come from the N* floor and do not
+        # affect the argmax — every f>1 is strictly below f=1.)
+        opt = self.m.select_optimal_point(self.faithful)
+        by_f = {r["f"]: r["predicted_public_at_n_star"] for r in opt["frontier"]}
+        f1 = by_f[1]
+        for f, pub in by_f.items():
+            if f != 1:
+                self.assertLess(pub, f1, f"f={f} public {pub} must be strictly < f=1 {f1}")
+
+    def test_failopen_optimum_is_high_f_artifact(self) -> None:
+        # Under the fail-open c_hop=0 default N* is flat, so public rises with f and the
+        # naive maximiser is the largest f — exactly the unidentified-slope artifact the
+        # faithful regime rejects. Documents WHY selection must use the faithful model.
+        failopen = self.m.calibrate_cost_model()
+        opt = self.m.select_optimal_point(failopen)
+        self.assertEqual(opt["f_star"], self.m.FRONTIER_F_VALUES[-1])
+        self.assertGreater(opt["f_star"], 1)
+
+
 class N438IngestionTest(unittest.TestCase):
     """SOT-2580: ingest the N=438 third anchor; PENDING fails open (1-D degenerate)."""
 

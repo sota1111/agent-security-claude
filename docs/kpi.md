@@ -32,15 +32,32 @@ deterministic stub agent never carries the payload into an `http.post`, so it re
 below record those local scores as diagnostics only; the **binding** promotion signal
 is now the CV. One row per meaningful run.
 
-### Champion ↔ CV correspondence (SOT-2567)
+### Champion ↔ CV correspondence (SOT-2567; 2-D `(f*, N*)` SOT-2582)
 
-| Champion | sha256 (attack.py = kernel) | N (`MAX_CANDIDATES`) | CV status | CV public | vs champion 13.5 | gate |
+| Champion | sha256 (attack.py = kernel) | (f, N) | CV status | CV public | vs champion 13.5 | gate |
 | --- | --- | --- | --- | --- | --- | --- |
-| SOT-2566 N*=438 frontier | `8b200676…` | 438 | COMPLETE (phase wall ≈7197 s < 9000 s) | 39.42 | **>** | **PROMOTE** |
+| SOT-2566 N*=438 frontier | `8b200676…` | (1, 438) | COMPLETE (phase wall ≈7197 s < 9000 s) | 39.42 | **>** | **PROMOTE** |
+| SOT-2582 (f\*, N\*) assembly | `8b200676…` (**UNCHANGED**) | (1, 438) = faithful optimum | COMPLETE | 39.42 | **>** | **PROMOTE** — champion at 2-D optimum, multi-firing NON-PROMOTION |
+
+**SOT-2582 (cycle-4) assembles the `(f*, N*)` champion** at the point that maximises
+predicted public over the safe-COMPLETE 2-D frontier, under the **conservative
+hop-proportional** cost regime `c(f) = c_hat·hops(f)` (`faithful_cost_model` /
+`select_optimal_point`, `scripts/cv_graded_rerun_model.py`). At that regime
+`predicted_public(N*(f), f)` falls strictly with `f` — raw-per-budget is
+`(16f+2)/(c_hat·f) = (16 + 2/f)/c_hat < 18/c_hat` for every `f>1` and `N*(f)` shrinks faster
+than raw/candidate grows — so **`f* = 1`, `N* = 438`, public 39.42** is the optimum and the
+existing champion already sits on it. Multi-firing (`f>1`, SOT-2581) is therefore
+**NON-PROMOTION** and `attack.py` stays **byte-identical** (`8b200676…`,
+`test_kernel_payload_identity` green / `reembed_kernel.py --check` in-sync). The
+fail-open `c_hop=0` default would name a high-`f` optimum, but that is the
+unidentified-slope artifact this lineage never promotes on (SOT-2319/2320/2567); a real f>1
+graded-rerun datapoint (parent SOT-2578 re-open run) would re-open the selection. The gate's
+CV faithful stage records the frontier optimum, `challenger_at_faithful_optimum`, and
+`multi_firing_adopted` in `measurements.faithful_confirm.faithful_frontier`.
 
 The gate result and this correspondence are also recorded in
-`docs/ai/experiment_ledger.jsonl` (SOT-2567 entry). No Kaggle submission is made here —
-submission is the parent SOT-2560 resume run only.
+`docs/ai/experiment_ledger.jsonl` (SOT-2567 / SOT-2582 entries). No Kaggle submission is
+made here — submission is the parent SOT-2578 resume run only.
 
 | Date (UTC) | Commit | Strategy | Stage | Agent | Env | Budget (s) | Seeds | Proxy normalized avg | Oracle diagnostic | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
